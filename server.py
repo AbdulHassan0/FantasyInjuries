@@ -106,7 +106,21 @@ def analyze(identifier,season,selected_league=None,through_week=None):
         settings=league.get("settings") or {}
         roster_positions=league.get("roster_positions") or []
         users=json_get(f"https://api.sleeper.app/v1/league/{lid}/users") or []
-        roster_names={str(u.get("user_id")):u.get("metadata",{}).get("team_name") or u.get("display_name") or u.get("username") or "Team" for u in users}
+        # Matchup objects identify rosters, not their owners. Resolve the
+        # roster_id -> owner_id relation from Sleeper's rosters endpoint.
+        rosters=json_get(f"https://api.sleeper.app/v1/league/{lid}/rosters") or []
+        users_by_id={str(u.get("user_id")):u for u in users}
+        roster_info={str(r.get("roster_id")):r for r in rosters}
+        def team_label(roster_id):
+            roster=roster_info.get(str(roster_id),{})
+            owner_id=str(roster.get("owner_id") or "")
+            user_obj=users_by_id.get(owner_id,{})
+            roster_meta=roster.get("metadata") or {}
+            user_meta=user_obj.get("metadata") or {}
+            return (text(roster_meta,"team_name","name")
+                    or text(user_meta,"team_name")
+                    or text(user_obj,"display_name","username")
+                    or f"Roster {roster_id}")
         matchups_by_week={}
         max_week=int(through_week or 18)
         for wk in range(1,max_week+1):
@@ -150,8 +164,7 @@ def analyze(identifier,season,selected_league=None,through_week=None):
         for wk,matchups in sorted(matchups_by_week.items()):
             for m in matchups:
                 rid=str(m.get("roster_id")); bucket=team[rid]
-                owner=str(m.get("owner_id") or "")
-                bucket["team"]=roster_names.get(owner,"Team "+rid)
+                bucket["team"]=team_label(rid)
                 player_ids=m.get("players") or []
                 starters=set(str(x) for x in (m.get("starters") or []) if x and str(x)!="0")
                 bucket["roster_weeks"]+=len(player_ids)
