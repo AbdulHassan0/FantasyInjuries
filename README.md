@@ -1,18 +1,24 @@
 # Fantasy Injury Report
 
-Hosted Python application for comparing fantasy-football team injury burden using Sleeper league data and nflverse injury/player statistics.
+A hosted fantasy-football injury impact report for Sleeper leagues.
 
-## Deploy on Render
-- Runtime: Python
-- Build command: `python -m compileall .`
-- Start command: `python server.py`
-- Health check: `/api/health`
-- No third-party Python packages required.
+## What it measures
+- Historical weekly roster exposure: attributes a player-week to the Sleeper roster that held the player that week.
+- Confirmed injury absences: Out, IR, PUP and NFI statuses from nflverse injury reports; questionable/doubtful are not counted.
+- Injury exposure percentage: confirmed injured player-weeks divided by total roster player-weeks.
+- Unique injured-player rate: unique injured players divided by unique players rostered during the analyzed season.
+- Expected fantasy points lost: average of up to four prior scoring appearances for each confirmed injured player-week.
+- Value above replacement (VOR) lost: expected points minus a weekly positional replacement baseline, floored at zero.
+- Starter-caliber games lost: injured player-weeks where expected points exceeded the positional replacement baseline.
+- Composite injury burden: equal-weight average of league-relative percentiles for injury exposure, VOR lost, starter-caliber games, and confirmed absences.
 
-## Data
-- Sleeper public API: users, leagues, rosters, matchups.
-- nflverse injury reports and weekly player stats.
-- DynastyProcess player-ID crosswalk.
+## Data sources
+- Sleeper public API: league settings/scoring, users, and weekly matchup rosters.
+- nflverse: weekly injury reports and weekly player statistics.
+- DynastyProcess: Sleeper-to-GSIS player ID crosswalk.
 
-## Notes
-The report counts confirmed Out/IR/PUP/NFI statuses. Player matching and injury reporting are not perfect; unmatched player IDs are excluded. Points unavailable is a historical proxy and not a guaranteed counterfactual. Scores are league-relative. Public Sleeper league access is required.
+## Deployment
+Render web service; Python runtime; build command `python -m compileall .`; start command `python server.py`; health check `/api/health`. Python standard library only.
+
+## Methodology caveats
+This is an estimate, not a counterfactual. Expected points are based on up to four prior scoring appearances; early-season absences without prior appearances have no points estimate. The report only attributes players matched by the crosswalk. Unsupported league scoring settings, particularly defense and unusual bonuses, may be incomplete and are surfaced in the report. The replacement baseline uses the next player at each position after the league's explicit positional starter slots; flex-slot allocation is not modeled precisely. A missed player may not have been started and could have been replaced by a bench player. Use the player-level breakdown and scoring notes when interpreting totals.
