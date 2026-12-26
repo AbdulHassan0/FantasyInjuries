@@ -115,12 +115,22 @@ def analyze(identifier,season,selected_league=None,through_week=None):
                 if data: matchups_by_week[wk]=data
             except Exception: continue
         if not matchups_by_week: raise ValueError("Sleeper returned no weekly matchup/roster history for this league and season.")
-        # Determine replacement cutoffs from the league's actual lineup slots.
-        slot_counts=defaultdict(int)
-        for slot in roster_positions:
-            slot=position_key(slot)
-            if slot in ("QB","RB","WR","TE","K","DST"): slot_counts[slot]+=1
-            elif slot=="OTHER": pass
+        # Replacement level is the first player outside the league-wide starter pool,
+        # not the third-best NFL player. Flex demand is allocated approximately.
+        slot_counts=defaultdict(int); flex_slots=0; rec_flex_slots=0; super_flex_slots=0
+        for slot0 in roster_positions:
+            slot=str(slot0).upper()
+            if slot in ("QB","RB","WR","TE","K","DEF","DST"):
+                slot_counts[position_key(slot)]+=1
+            elif slot=="FLEX": flex_slots+=1
+            elif slot in ("REC_FLEX","WRRB_FLEX"): rec_flex_slots+=1
+            elif slot=="SUPER_FLEX": super_flex_slots+=1
+        team_count=max(1,len(users))
+        flex_share={"RB":0.50,"WR":0.40,"TE":0.10}
+        replacement_ranks={}
+        for pos in ("QB","RB","WR","TE","K","DST"):
+            extra=flex_slots*flex_share.get(pos,0.0)+rec_flex_slots*({"WR":0.65,"TE":0.35}.get(pos,0.0))+super_flex_slots*({"QB":0.50,"RB":0.20,"WR":0.20,"TE":0.10}.get(pos,0.0))
+            replacement_ranks[pos]=max(0,int(round(team_count*(slot_counts.get(pos,0)+extra))))
         replacement_by_week={}
         for wk in matchups_by_week:
             pos_scores=defaultdict(list)
@@ -133,8 +143,8 @@ def analyze(identifier,season,selected_league=None,through_week=None):
             replacement_by_week[wk]={}
             for pos,vals in pos_scores.items():
                 vals.sort(reverse=True)
-                cutoff=max(1,slot_counts.get(pos,1))
-                replacement_by_week[wk][pos]=vals[min(cutoff,len(vals)-1)] if vals else 0.0
+                rank=replacement_ranks.get(pos,team_count)
+                replacement_by_week[wk][pos]=vals[min(rank,len(vals)-1)] if vals else 0.0
         team=defaultdict(lambda:{"team":"","roster_weeks":0,"injury_player_weeks":0,"unique_players":set(),"injured_players":set(),"expected_lost":0.0,"vor_lost":0.0,"starter_caliber_games":0,"confirmed_out_games":0,"detail":defaultdict(lambda:{"name":"","position":"?","games_out":0,"expected_points_lost":0.0,"vor_lost":0.0,"statuses":set()})})
         week_summaries=[]
         for wk,matchups in sorted(matchups_by_week.items()):
@@ -195,7 +205,7 @@ def analyze(identifier,season,selected_league=None,through_week=None):
             if k not in {"pass_yd","pass_td","pass_int","pass_2pt","pass_sack","rush_yd","rush_td","rush_2pt","rec","rec_yd","rec_td","rec_2pt","fum_lost","fgm_0_19","fgm_20_29","fgm_30_39","fgm_40_49","fgm_50_plus","xpm","xpmiss"}:
                 unsupported.append(k)
         mapped=sum(1 for x in sleeper_to_gsis if x)
-        outputs.append({"league":league.get("name") or "Sleeper League","league_id":lid,"season":season,"weeks_analyzed":sorted(matchups_by_week),"teams":rows,"replacement_method":"Replacement baseline is the weekly fantasy score at the league's positional starter cutoff, based on nflverse player stats. VOR lost = max(expected injured-player points − replacement baseline, 0). Expected points use the player's previous up to four scoring appearances before the missed week.","scoring_method":"Sleeper scoring settings applied to nflverse weekly player statistics for supported offensive and kicker categories. Defensive scoring and unusual custom bonuses may be incomplete.","unsupported_scoring_settings":unsupported,"roster_history_note":"Weekly player lists from Sleeper matchup history are used to attribute each injury week to the team that rostered the player that week.","player_id_coverage_note":"Sleeper-to-GSIS crosswalk used; unmatched player IDs are excluded from injury-value calculations."})
+        outputs.append({"league":league.get("name") or "Sleeper League","league_id":lid,"season":season,"weeks_analyzed":sorted(matchups_by_week),"teams":rows,"replacement_method":"Replacement baseline is the first player outside the league-wide starter pool (teams × positional starters), with flex slots allocated approximately across eligible positions. VOR lost = max(expected injured-player points − replacement baseline, 0). Expected points use the player's previous up to four scoring appearances before the missed week.","scoring_method":"Sleeper scoring settings applied to nflverse weekly player statistics for supported offensive and kicker categories. Defensive scoring and unusual custom bonuses may be incomplete.","unsupported_scoring_settings":unsupported,"roster_history_note":"Weekly player lists from Sleeper matchup history are used to attribute each injury week to the team that rostered the player that week.","player_id_coverage_note":"Sleeper-to-GSIS crosswalk used; unmatched player IDs are excluded from injury-value calculations."})
     return {"season":season,"leagues":outputs,"source_status":{"injuries":"nflverse weekly injury reports","stats":"nflverse weekly player statistics","ownership":"Sleeper weekly matchup roster history"}}
 
 class Handler(BaseHTTPRequestHandler):
