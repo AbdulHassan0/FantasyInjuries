@@ -1,127 +1,227 @@
-import json, os, urllib.request, urllib.parse, gzip, csv, io, time
+import csv, gzip, io, json, os, time, urllib.parse, urllib.request
+from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT=Path(__file__).parent
 PORT=int(os.environ.get("PORT","10000"))
 CACHE=ROOT/".cache"; CACHE.mkdir(exist_ok=True)
+TIMEOUT=45
 
-def get_json(url):
-    req=urllib.request.Request(url,headers={"User-Agent":"FantasyInjuries/1.0"})
-    with urllib.request.urlopen(req,timeout=30) as r: return json.loads(r.read())
-def get_text(url):
-    req=urllib.request.Request(url,headers={"User-Agent":"FantasyInjuries/1.0"})
-    with urllib.request.urlopen(req,timeout=60) as r: return r.read()
+def fetch(url, timeout=TIMEOUT):
+    req=urllib.request.Request(url,headers={"User-Agent":"FantasyInjuryReport/2.0 (research dashboard)"})
+    with urllib.request.urlopen(req,timeout=timeout) as r: return r.read()
+def json_get(url): return json.loads(fetch(url))
 def cached(key,url,ttl=14400):
     p=CACHE/key
     if p.exists() and time.time()-p.stat().st_mtime<ttl: return p.read_bytes()
-    b=get_text(url); p.write_bytes(b); return b
-def csv_rows(raw, zipped=False):
+    raw=fetch(url); p.write_bytes(raw); return raw
+def read_csv(raw, zipped=False):
     if zipped: raw=gzip.decompress(raw)
     return list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
+def num(d,*keys):
+    for k in keys:
+        try:
+            v=d.get(k)
+            if v not in (None,""): return float(v)
+        except (TypeError,ValueError): pass
+    return 0.0
+def text(d,*keys):
+    for k in keys:
+        v=d.get(k)
+        if v not in (None,""): return str(v).strip()
+    return ""
 def sleeper_user(identifier):
-    if identifier.isdigit(): return None
-    return get_json("https://api.sleeper.app/v1/user/"+urllib.parse.quote(identifier))
-def leagues(uid,season):
-    return get_json(f"https://api.sleeper.app/v1/user/{uid}/leagues/nfl/{season}")
-def analyze(identifier,season,league_id=None):
-    user=sleeper_user(identifier)
-    uid=(user or {}).get("user_id") if user else identifier
-    if not uid: raise ValueError("Sleeper username not found.")
-    ls=leagues(uid,season)
-    if league_id: ls=[x for x in ls if str(x.get("league_id"))==str(league_id)]
-    if not ls: raise ValueError("No Sleeper leagues found for that user and season.")
-    injury=csv_rows(cached(f"injuries_{season}.csv",f"https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_{season}.csv"))
-    stats=csv_rows(cached(f"stats_{season}.csv.gz",f"https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{season}.csv.gz"),True)
-    cross=csv_rows(cached("players.csv","https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_playerids.csv",604800))
-    def first(d,*keys):
-        for k in keys:
-            if d.get(k): return str(d[k])
-        return ""
-    idmap={}
-    for p in cross:
-        pid=first(p,"gsis_id","gsis","gsis_id")
-        sid=first(p,"sleeper_id")
-        if pid and sid: idmap[sid]=pid
-    stats_by={}
-    for s in stats:
-        pid=first(s,"player_id","gsis_id")
-        try: wk=int(s.get("week") or 0); pts=float(s.get("fantasy_points_ppr") or 0)
-        except: continue
-        stats_by.setdefault((pid,wk),pts)
-    inj_by={}
-    for x in injury:
-        pid=first(x,"gsis_id","player_id")
-        wk=first(x,"week")
-        status=(first(x,"report_status","practice_status","status")).lower()
-        try: wk=int(wk)
-        except: continue
-        if status in ("out","ir","injured reserve","pup","nfi") or "injured reserve" in status:
-            inj_by.setdefault((pid,wk),True)
-    results=[]
-    for lg in ls:
-        rosters=get_json(f"https://api.sleeper.app/v1/league/{lg['league_id']}/rosters")
-        users=get_json(f"https://api.sleeper.app/v1/league/{lg['league_id']}/users")
-        names={u.get("user_id"):u.get("display_name") or u.get("username") or "Team" for u in users}
-        weeks=[]
-        for wk in range(1,19):
-            try: weeks.append((wk,get_json(f"https://api.sleeper.app/v1/league/{lg['league_id']}/matchups/{wk}")))
-            except: pass
-        teamrows=[]
-        for roster in rosters:
-            rid=roster.get("roster_id"); owner=roster.get("owner_id")
-            players=roster.get("players") or []
-            total=injured=lost=injweeks=0
-            detail=[]
-            for sid in players:
-                pid=idmap.get(str(sid))
-                if not pid: continue
-                player_name=str(sid)
-                for w,matchups in weeks:
-                    unavailable=inj_by.get((pid,w),False)
-                    pts=stats_by.get((pid,w))
-                    if pts is not None: total+=pts
-                    if unavailable:
-                        injured+=1; injweeks+=1
-                        if pts is not None: lost+=max(0,pts)
-                if injured: detail.append({"player_id":sid,"weeks_out":injured})
-                injured=0
-            roster_count=len(players)
-            rate=(injweeks/(max(1,roster_count)*max(1,len(weeks))))*100
-            teamrows.append({"team":names.get(owner,"Team "+str(rid)),"roster_size":roster_count,"injury_weeks":injweeks,"injury_rate":round(rate,1),"points_unavailable":round(lost,1)})
-        maxv=max([x["injury_rate"] for x in teamrows] or [1])
-        for x in teamrows: x["burden_score"]=round(x["injury_rate"]/maxv*100,1) if maxv else 0
-        teamrows.sort(key=lambda x:x["burden_score"],reverse=True)
-        results.append({"league":lg.get("name") or "Sleeper League","league_id":lg["league_id"],"teams":teamrows})
-    return {"season":season,"leagues":results,"methodology":"Confirmed Out/IR/PUP/NFI player-weeks are counted when matched to nflverse injury data. Points unavailable is a proxy based on player fantasy points in unavailable weeks; missing player-ID matches are excluded. Scores are relative within each league."}
+    if identifier.isdigit(): return {"user_id":identifier}
+    u=json_get("https://api.sleeper.app/v1/user/"+urllib.parse.quote(identifier))
+    if not u: raise ValueError("Sleeper username not found.")
+    return u
+def get_leagues(uid,season):
+    return json_get(f"https://api.sleeper.app/v1/user/{uid}/leagues/nfl/{season}") or []
+def points_for(stats, scoring):
+    # Sleeper scoring keys; unsupported bonuses are surfaced in the report.
+    s=scoring or {}
+    def val(key, default): return float(s.get(key,default))
+    p=0.0
+    p+=num(stats,"passing_yards")*val("pass_yd",0.04)
+    p+=num(stats,"passing_tds")*val("pass_td",4)
+    p+=num(stats,"interceptions")*val("pass_int",-2)
+    p+=num(stats,"passing_2pt_conversions")*val("pass_2pt",2)
+    p+=num(stats,"sacks_suffered")*val("pass_sack",0)
+    p+=num(stats,"rushing_yards")*val("rush_yd",0.1)
+    p+=num(stats,"rushing_tds")*val("rush_td",6)
+    p+=num(stats,"rushing_2pt_conversions")*val("rush_2pt",2)
+    p+=num(stats,"receptions")*val("rec",1)
+    p+=num(stats,"receiving_yards")*val("rec_yd",0.1)
+    p+=num(stats,"receiving_tds")*val("rec_td",6)
+    p+=num(stats,"receiving_2pt_conversions")*val("rec_2pt",2)
+    fumbles=num(stats,"sack_fumbles_lost")+num(stats,"rushing_fumbles_lost")+num(stats,"receiving_fumbles_lost")
+    if not fumbles: fumbles=num(stats,"fumbles_lost")
+    p+=fumbles*val("fum_lost",-2)
+    # Kicker scoring, where present.
+    for bucket,default in [("fgm_0_19",3),("fgm_20_29",3),("fgm_30_39",3),("fgm_40_49",4),("fgm_50_plus",5)]:
+        p+=num(stats,bucket)*val(bucket,default)
+    p+=num(stats,"pat_made")*val("xpm",1)
+    p+=num(stats,"pat_missed")*val("xpmiss",0)
+    return round(p,3)
+def position_key(p):
+    p=(p or "").upper()
+    if p in ("QB","RB","WR","TE","K","DEF","DST"): return "DST" if p=="DEF" else p
+    return "OTHER"
+def percentile(values, value):
+    if not values: return 0.0
+    less=sum(1 for x in values if x<value); equal=sum(1 for x in values if x==value)
+    return round(100*(less+0.5*equal)/len(values),1)
+
+def analyze(identifier,season,selected_league=None,through_week=None):
+    user=sleeper_user(identifier); uid=user["user_id"]
+    leagues=get_leagues(uid,season)
+    if selected_league: leagues=[x for x in leagues if str(x.get("league_id"))==str(selected_league)]
+    if not leagues: raise ValueError(f"No Sleeper leagues found for this user in {season}. Check the username, season, and league privacy.")
+    injury_rows=read_csv(cached(f"injuries_{season}.csv",f"https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_{season}.csv"))
+    stat_rows=read_csv(cached(f"stats_{season}.csv.gz",f"https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{season}.csv.gz"),True)
+    cross_rows=read_csv(cached("player_crosswalk.csv","https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_playerids.csv",604800))
+    sleeper_to_gsis={}; sleeper_to_name={}; sleeper_to_pos={}
+    for p in cross_rows:
+        sid=text(p,"sleeper_id"); gid=text(p,"gsis_id","gsis")
+        if sid and gid:
+            sleeper_to_gsis[sid]=gid
+            sleeper_to_name[sid]=text(p,"full_name","name") or sid
+            sleeper_to_pos[sid]=position_key(text(p,"position"))
+    stat_by=defaultdict(dict); stat_pos={}
+    for row in stat_rows:
+        pid=text(row,"player_id","gsis_id"); wk=int(num(row,"week"))
+        if not pid or not wk: continue
+        stat_by[pid][wk]=row
+        stat_pos[pid]=position_key(text(row,"position"))
+    injury_by=defaultdict(list)
+    for row in injury_rows:
+        pid=text(row,"gsis_id","player_id"); wk=int(num(row,"week"))
+        status=text(row,"report_status","status").lower()
+        if pid and wk and status:
+            injury_by[(pid,wk)].append({"status":status,"injury":text(row,"report_primary_injury","practice_primary_injury")})
+    outputs=[]
+    for league in leagues:
+        lid=league["league_id"]; scoring=league.get("scoring_settings") or {}
+        settings=league.get("settings") or {}
+        roster_positions=league.get("roster_positions") or []
+        users=json_get(f"https://api.sleeper.app/v1/league/{lid}/users") or []
+        roster_names={str(u.get("user_id")):u.get("metadata",{}).get("team_name") or u.get("display_name") or u.get("username") or "Team" for u in users}
+        matchups_by_week={}
+        max_week=int(through_week or 18)
+        for wk in range(1,max_week+1):
+            try:
+                data=json_get(f"https://api.sleeper.app/v1/league/{lid}/matchups/{wk}") or []
+                if data: matchups_by_week[wk]=data
+            except Exception: continue
+        if not matchups_by_week: raise ValueError("Sleeper returned no weekly matchup/roster history for this league and season.")
+        # Determine replacement cutoffs from the league's actual lineup slots.
+        slot_counts=defaultdict(int)
+        for slot in roster_positions:
+            slot=position_key(slot)
+            if slot in ("QB","RB","WR","TE","K","DST"): slot_counts[slot]+=1
+            elif slot=="OTHER": pass
+        replacement_by_week={}
+        for wk in matchups_by_week:
+            pos_scores=defaultdict(list)
+            for pid,weeks in stat_by.items():
+                row=weeks.get(wk)
+                if row:
+                    pos=stat_pos.get(pid,"OTHER")
+                    if pos in ("QB","RB","WR","TE","K","DST"):
+                        pos_scores[pos].append(points_for(row,scoring))
+            replacement_by_week[wk]={}
+            for pos,vals in pos_scores.items():
+                vals.sort(reverse=True)
+                cutoff=max(1,slot_counts.get(pos,1))
+                replacement_by_week[wk][pos]=vals[min(cutoff,len(vals))-1] if vals else 0.0
+        team=defaultdict(lambda:{"team":"","roster_weeks":0,"injury_player_weeks":0,"unique_players":set(),"injured_players":set(),"expected_lost":0.0,"vor_lost":0.0,"starter_caliber_games":0,"confirmed_out_games":0,"detail":defaultdict(lambda:{"name":"","position":"?","games_out":0,"expected_points_lost":0.0,"vor_lost":0.0,"statuses":set()})})
+        week_summaries=[]
+        for wk,matchups in sorted(matchups_by_week.items()):
+            for m in matchups:
+                rid=str(m.get("roster_id")); bucket=team[rid]
+                owner=str(m.get("owner_id") or "")
+                bucket["team"]=roster_names.get(owner,"Team "+rid)
+                player_ids=m.get("players") or []
+                starters=set(str(x) for x in (m.get("starters") or []) if x and str(x)!="0")
+                bucket["roster_weeks"]+=len(player_ids)
+                for sid0 in player_ids:
+                    sid=str(sid0); bucket["unique_players"].add(sid)
+                    gid=sleeper_to_gsis.get(sid)
+                    if not gid: continue
+                    reports=injury_by.get((gid,wk),[])
+                    confirmed=[x for x in reports if x["status"] in ("out","ir","injured reserve","pup","nfi") or "injured reserve" in x["status"]]
+                    if not confirmed: continue
+                    # A confirmed absence is charged only if the player was on that team's roster that week.
+                    bucket["injury_player_weeks"]+=1; bucket["confirmed_out_games"]+=1; bucket["injured_players"].add(sid)
+                    name=sleeper_to_name.get(sid,sid); pos=sleeper_to_pos.get(sid) or stat_pos.get(gid,"OTHER")
+                    history=[]
+                    for prior_wk in range(1,wk):
+                        row=stat_by.get(gid,{}).get(prior_wk)
+                        if row:
+                            val=points_for(row,scoring)
+                            # Exclude DNP/bye-like zeroes; retain genuine zero-point appearances only if participation is known.
+                            if num(row,"offense_snaps","special_teams_snaps","defense_snaps")>0 or val>0: history.append(val)
+                    if not history:
+                        continue
+                    expected=sum(history[-4:])/len(history[-4:])
+                    repl=replacement_by_week.get(wk,{}).get(pos,0.0)
+                    vor=max(0.0,expected-repl)
+                    bucket["expected_lost"]+=expected; bucket["vor_lost"]+=vor
+                    if expected>repl: bucket["starter_caliber_games"]+=1
+                    d=bucket["detail"][sid]; d["name"]=name; d["position"]=pos; d["games_out"]+=1; d["expected_points_lost"]+=expected; d["vor_lost"]+=vor
+                    for x in confirmed: d["statuses"].add(x["status"])
+            # week-level output for chart/trend
+            week_summaries.append({"week":wk,"league_games":len(matchups)//2})
+        rows=[]
+        for rid,b in team.items():
+            roster_weeks=max(1,b["roster_weeks"])
+            rate=100*b["injury_player_weeks"]/roster_weeks
+            unique_rate=100*len(b["injured_players"])/max(1,len(b["unique_players"]))
+            rows.append({"roster_id":rid,"team":b["team"],"roster_player_weeks":b["roster_weeks"],"unique_rostered_players":len(b["unique_players"]),"unique_injured_players":len(b["injured_players"]),"injury_player_weeks":b["injury_player_weeks"],"injury_rate":round(rate,2),"unique_injury_rate":round(unique_rate,2),"confirmed_out_games":b["confirmed_out_games"],"starter_caliber_games_lost":b["starter_caliber_games"],"expected_fantasy_points_lost":round(b["expected_lost"],2),"value_above_replacement_lost":round(b["vor_lost"],2),"players":[{"player":d["name"],"position":d["position"],"games_out":d["games_out"],"expected_points_lost":round(d["expected_points_lost"],2),"vor_lost":round(d["vor_lost"],2),"statuses":sorted(d["statuses"])} for d in b["detail"].values()]})
+        # Composite rank: transparent equal-weight league percentiles, not max-normalized scores.
+        metric_keys=["injury_rate","value_above_replacement_lost","starter_caliber_games_lost","confirmed_out_games"]
+        for key in metric_keys:
+            vals=[r[key] for r in rows]
+            for r in rows: r[key+"_percentile"]=percentile(vals,r[key])
+        for r in rows:
+            r["injury_burden_score"]=round(sum(r[k+"_percentile"] for k in metric_keys)/len(metric_keys),1)
+        rows.sort(key=lambda r:(r["value_above_replacement_lost"],r["injury_burden_score"]),reverse=True)
+        for i,r in enumerate(rows,1): r["rank_by_vor"]=i
+        rows.sort(key=lambda r:r["injury_burden_score"],reverse=True)
+        # league scoring label and caveats
+        unsupported=[]
+        for k in scoring:
+            if k not in {"pass_yd","pass_td","pass_int","pass_2pt","pass_sack","rush_yd","rush_td","rush_2pt","rec","rec_yd","rec_td","rec_2pt","fum_lost","fgm_0_19","fgm_20_29","fgm_30_39","fgm_40_49","fgm_50_plus","xpm","xpmiss"}:
+                unsupported.append(k)
+        mapped=sum(1 for x in sleeper_to_gsis if x)
+        outputs.append({"league":league.get("name") or "Sleeper League","league_id":lid,"season":season,"weeks_analyzed":sorted(matchups_by_week),"teams":rows,"replacement_method":"Replacement baseline is the weekly fantasy score at the league's positional starter cutoff, based on nflverse player stats. VOR lost = max(expected injured-player points − replacement baseline, 0). Expected points use the player's previous up to four scoring appearances before the missed week.","scoring_method":"Sleeper scoring settings applied to nflverse weekly player statistics for supported offensive and kicker categories. Defensive scoring and unusual custom bonuses may be incomplete.","unsupported_scoring_settings":unsupported,"roster_history_note":"Weekly player lists from Sleeper matchup history are used to attribute each injury week to the team that rostered the player that week.","player_id_coverage_note":"Sleeper-to-GSIS crosswalk used; unmatched player IDs are excluded from injury-value calculations."})
+    return {"season":season,"leagues":outputs,"source_status":{"injuries":"nflverse weekly injury reports","stats":"nflverse weekly player statistics","ownership":"Sleeper weekly matchup roster history"}}
 
 class Handler(BaseHTTPRequestHandler):
     def send(self,status,body,ctype="application/json"):
         b=body if isinstance(body,bytes) else body.encode()
-        self.send_response(status); self.send_header("Content-Type",ctype); self.send_header("Content-Length",str(len(b))); self.send_header("Access-Control-Allow-Origin","*"); self.end_headers(); self.wfile.write(b)
+        self.send_response(status); self.send_header("Content-Type",ctype); self.send_header("Content-Length",str(len(b))); self.send_header("Cache-Control","no-store"); self.end_headers(); self.wfile.write(b)
     def do_OPTIONS(self):
         self.send_response(204); self.send_header("Access-Control-Allow-Origin","*"); self.send_header("Access-Control-Allow-Headers","Content-Type"); self.send_header("Access-Control-Allow-Methods","GET,POST,OPTIONS"); self.end_headers()
     def do_GET(self):
-        route=urllib.parse.urlparse(self.path)
-        path=route.path
+        route=urllib.parse.urlparse(self.path); path=route.path
         if path=="/api/health": return self.send(200,json.dumps({"ok":True}))
         if path=="/": return self.send(200,(ROOT/"index.html").read_bytes(),"text/html; charset=utf-8")
         if path=="/api/connect":
             q=urllib.parse.parse_qs(route.query); ident=q.get("identifier",[""])[0]; season=q.get("season",["2026"])[0]
             try:
-                u=sleeper_user(ident); uid=(u or {}).get("user_id") if u else ident
-                if not uid: raise ValueError("Sleeper user not found.")
-                return self.send(200,json.dumps({"leagues":leagues(uid,season)}))
+                u=sleeper_user(ident); return self.send(200,json.dumps({"leagues":get_leagues(u["user_id"],season)}))
             except Exception as e: return self.send(400,json.dumps({"error":str(e)}))
         return self.send(404,json.dumps({"error":"Not found"}))
     def do_POST(self):
-        if self.path!="/api/analyze": return self.send(404,json.dumps({"error":"Not found"}))
+        if urllib.parse.urlparse(self.path).path!="/api/analyze": return self.send(404,json.dumps({"error":"Not found"}))
         try:
             data=json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))))
-            result=analyze(str(data["identifier"]),str(data["season"]),data.get("league_id"))
-            self.send(200,json.dumps(result))
-        except Exception as e: self.send(400,json.dumps({"error":str(e)}))
-    def log_message(self,*a): pass
+            result=analyze(str(data["identifier"]).strip(),str(data["season"]),data.get("league_id"),data.get("through_week"))
+            return self.send(200,json.dumps(result))
+        except Exception as e: return self.send(400,json.dumps({"error":str(e)}))
+    def log_message(self,*args): pass
 
 if __name__=="__main__":
     ThreadingHTTPServer(("0.0.0.0",PORT),Handler).serve_forever()
