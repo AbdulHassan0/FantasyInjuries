@@ -16,12 +16,12 @@ class MetricsTests(unittest.TestCase):
             "receiving_yards": 60, "receiving_tds": 1,
             "rushing_fumbles_lost": 1,
         }
-        self.assertAlmostEqual(server.points_for(stats, {}), 30.0)
+        self.assertAlmostEqual(server.points_for(stats, {}), 39.0)
 
     def test_custom_half_ppr_and_passing_td(self):
         stats = {"passing_yards": 300, "passing_tds": 3, "receptions": 4, "receiving_yards": 40}
         scoring = {"pass_yd": 0.04, "pass_td": 6, "rec": 0.5, "rec_yd": 0.1}
-        self.assertAlmostEqual(server.points_for(stats, scoring), 27.0)
+        self.assertAlmostEqual(server.points_for(stats, scoring), 36.0)
 
     def test_percentile_ties_are_midranked(self):
         self.assertEqual(server.percentile([1, 2, 2, 3], 2), 50.0)
