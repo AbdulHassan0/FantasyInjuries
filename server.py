@@ -265,6 +265,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/health": return self.send(200,json.dumps({"ok":True}))
         if path=="/": return self.send(200,(ROOT/"index.html").read_bytes(),"text/html; charset=utf-8")
         if path=="/api/connect":
+            if not self.rate_allowed(): return self.send(429,json.dumps({"error":"Too many requests from this connection. Please wait one minute and try again."}))
             q=urllib.parse.parse_qs(route.query); ident=q.get("identifier",[""])[0]; season=q.get("season",["2026"])[0]
             try:
                 u=sleeper_user(ident); return self.send(200,json.dumps({"leagues":get_leagues(u["user_id"],season)}))
