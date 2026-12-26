@@ -102,10 +102,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204); self.send_header("Access-Control-Allow-Origin","*"); self.send_header("Access-Control-Allow-Headers","Content-Type"); self.send_header("Access-Control-Allow-Methods","GET,POST,OPTIONS"); self.end_headers()
     def do_GET(self):
-        if self.path=="/api/health": return self.send(200,json.dumps({"ok":True}))
-        if self.path=="/": return self.send(200,(ROOT/"index.html").read_bytes(),"text/html; charset=utf-8")
-        if self.path.startswith("/api/connect"):
-            q=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query); ident=q.get("identifier",[""])[0]; season=q.get("season",["2026"])[0]
+        route=urllib.parse.urlparse(self.path)
+        path=route.path
+        if path=="/api/health": return self.send(200,json.dumps({"ok":True}))
+        if path=="/": return self.send(200,(ROOT/"index.html").read_bytes(),"text/html; charset=utf-8")
+        if path=="/api/connect":
+            q=urllib.parse.parse_qs(route.query); ident=q.get("identifier",[""])[0]; season=q.get("season",["2026"])[0]
             try:
                 u=sleeper_user(ident); uid=(u or {}).get("user_id") if u else ident
                 if not uid: raise ValueError("Sleeper user not found.")
