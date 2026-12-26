@@ -134,7 +134,7 @@ def analyze(identifier,season,selected_league=None,through_week=None):
             for pos,vals in pos_scores.items():
                 vals.sort(reverse=True)
                 cutoff=max(1,slot_counts.get(pos,1))
-                replacement_by_week[wk][pos]=vals[min(cutoff,len(vals))-1] if vals else 0.0
+                replacement_by_week[wk][pos]=vals[min(cutoff,len(vals)-1)] if vals else 0.0
         team=defaultdict(lambda:{"team":"","roster_weeks":0,"injury_player_weeks":0,"unique_players":set(),"injured_players":set(),"expected_lost":0.0,"vor_lost":0.0,"starter_caliber_games":0,"confirmed_out_games":0,"detail":defaultdict(lambda:{"name":"","position":"?","games_out":0,"expected_points_lost":0.0,"vor_lost":0.0,"statuses":set()})})
         week_summaries=[]
         for wk,matchups in sorted(matchups_by_week.items()):
