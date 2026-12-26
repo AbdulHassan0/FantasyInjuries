@@ -28,7 +28,7 @@
 <form id="connect-form" class="connect"><div class="field"><label for="identifier">Sleeper username or user ID</label><input id="identifier" name="identifier" autocomplete="username" placeholder="Enter your Sleeper username" required maxlength="80"></div><div class="field"><label for="season">Season</label><select id="season" name="season"><option value="2026">2026</option><option value="2025">2025</option><option value="2024">2024</option><option value="2023">2023</option><option value="2022">2022</option></select></div><button id="run" class="primary" type="submit">Analyze my league <span aria-hidden="true">↗</span></button></form>
 <div class="connect-note">No Sleeper password required. We use Sleeper's public league data. Private leagues may not be accessible.</div><div id="status" class="status" role="status" aria-live="polite"></div>
 <section id="results" class="results hidden" aria-live="polite"></section>
-<footer class="footer"><span>FANTASY INJURY REPORT · Independent analytics, not affiliated with Sleeper or the NFL.</span><span>Data: Sleeper · nflverse · DynastyProcess</span></footer>
+<footer class="footer"><span>FANTASY INJURY REPORT · Independent analytics; not affiliated with Sleeper or the NFL.</span><span>Data: Sleeper · nflverse · DynastyProcess · <a href="https://docs.sleeper.com/" target="_blank" rel="noopener">Sleeper API terms</a></span><span>Commercial access to Sleeper data requires written permission from Sleeper.</span></footer>
 </main>
 <script>
 const $=id=>document.getElementById(id);let report=null,activeLeague=0,sortKey="injury_burden_score",sortDir=-1,filterText="";
