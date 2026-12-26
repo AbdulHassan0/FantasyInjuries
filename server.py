@@ -1,5 +1,6 @@
 import csv, gzip, io, json, os, time, urllib.parse, urllib.request
-from collections import defaultdict
+from collections import defaultdict, deque
+from threading import Lock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -7,6 +8,10 @@ ROOT=Path(__file__).parent
 PORT=int(os.environ.get("PORT","10000"))
 CACHE=ROOT/".cache"; CACHE.mkdir(exist_ok=True)
 TIMEOUT=45
+RATE_WINDOW=60
+RATE_LIMIT=12
+RATE_BUCKETS=defaultdict(deque)
+RATE_LOCK=Lock()
 
 def fetch(url, timeout=TIMEOUT):
     req=urllib.request.Request(url,headers={"User-Agent":"FantasyInjuryReport/2.0 (research dashboard)"})
@@ -229,7 +234,30 @@ def analyze(identifier,season,selected_league=None,through_week=None):
 class Handler(BaseHTTPRequestHandler):
     def send(self,status,body,ctype="application/json"):
         b=body if isinstance(body,bytes) else body.encode()
-        self.send_response(status); self.send_header("Content-Type",ctype); self.send_header("Content-Length",str(len(b))); self.send_header("Cache-Control","no-store"); self.end_headers(); self.wfile.write(b)
+        self.send_response(status)
+        self.send_header("Content-Type",ctype)
+        self.send_header("Content-Length",str(len(b)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","strict-origin-when-cross-origin")
+        self.send_header("X-Frame-Options","DENY")
+        self.send_header("Permissions-Policy","camera=(), microphone=(), geolocation=()")
+        self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(b)
+    def rate_allowed(self):
+        ip=self.client_address[0] if self.client_address else "unknown"
+        now=time.time()
+        with RATE_LOCK:
+            bucket=RATE_BUCKETS[ip]
+            while bucket and now-bucket[0]>RATE_WINDOW: bucket.popleft()
+            if len(bucket)>=RATE_LIMIT: return False
+            bucket.append(now)
+            if len(RATE_BUCKETS)>5000:
+                for key in list(RATE_BUCKETS)[:1000]:
+                    if key!=ip and (not RATE_BUCKETS[key] or now-RATE_BUCKETS[key][-1]>RATE_WINDOW):
+                        RATE_BUCKETS.pop(key,None)
+        return True
     def do_OPTIONS(self):
         self.send_response(204); self.send_header("Access-Control-Allow-Origin","*"); self.send_header("Access-Control-Allow-Headers","Content-Type"); self.send_header("Access-Control-Allow-Methods","GET,POST,OPTIONS"); self.end_headers()
     def do_GET(self):
@@ -244,10 +272,20 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(404,json.dumps({"error":"Not found"}))
     def do_POST(self):
         if urllib.parse.urlparse(self.path).path!="/api/analyze": return self.send(404,json.dumps({"error":"Not found"}))
+        if not self.rate_allowed(): return self.send(429,json.dumps({"error":"Too many analyses from this connection. Please wait one minute and try again."}))
         try:
-            data=json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))))
-            result=analyze(str(data["identifier"]).strip(),str(data["season"]),data.get("league_id"),data.get("through_week"))
+            length=int(self.headers.get("Content-Length",0))
+            if length<1 or length>8192: return self.send(413,json.dumps({"error":"Invalid request size."}))
+            data=json.loads(self.rfile.read(length))
+            identifier=str(data.get("identifier","")).strip()
+            season=str(data.get("season",""))
+            if not identifier or len(identifier)>80 or not all(ch.isalnum() or ch in "_.-" for ch in identifier):
+                return self.send(400,json.dumps({"error":"Enter a valid Sleeper username or user ID."}))
+            if season not in {"2022","2023","2024","2025","2026"}:
+                return self.send(400,json.dumps({"error":"Choose a supported NFL season."}))
+            result=analyze(identifier,season,data.get("league_id"),data.get("through_week"))
             return self.send(200,json.dumps(result))
+        except json.JSONDecodeError: return self.send(400,json.dumps({"error":"The request was not valid JSON."}))
         except Exception as e: return self.send(400,json.dumps({"error":str(e)}))
     def log_message(self,*args): pass
 
