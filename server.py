@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).parent
 PORT=int(os.environ.get("PORT","10000"))
-CACHE=ROOT/".cache"; CACHE.mkdir(exist_ok=True)
+CACHE=Path(os.environ.get("DATA_DIR",str(ROOT/".cache"))).expanduser(); CACHE.mkdir(parents=True,exist_ok=True)
 TIMEOUT=45
 RATE_WINDOW=60
 RATE_LIMIT=12
