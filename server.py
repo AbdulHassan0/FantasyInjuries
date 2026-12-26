@@ -111,6 +111,11 @@ def analyze(identifier,season,selected_league=None,through_week=None):
         rosters=json_get(f"https://api.sleeper.app/v1/league/{lid}/rosters") or []
         users_by_id={str(u.get("user_id")):u for u in users}
         roster_info={str(r.get("roster_id")):r for r in rosters}
+        def team_owner(roster_id):
+            roster=roster_info.get(str(roster_id),{})
+            owner_id=str(roster.get("owner_id") or "")
+            user_obj=users_by_id.get(owner_id,{})
+            return text(user_obj,"display_name","username") or ""
         def team_label(roster_id):
             roster=roster_info.get(str(roster_id),{})
             owner_id=str(roster.get("owner_id") or "")
@@ -120,7 +125,7 @@ def analyze(identifier,season,selected_league=None,through_week=None):
             return (text(roster_meta,"team_name","name")
                     or text(user_meta,"team_name")
                     or text(user_obj,"display_name","username")
-                    or f"Roster {roster_id}")
+                    or f"Team {roster_id}")
         matchups_by_week={}
         max_week=int(through_week or 18)
         for wk in range(1,max_week+1):
@@ -201,7 +206,7 @@ def analyze(identifier,season,selected_league=None,through_week=None):
             roster_weeks=max(1,b["roster_weeks"])
             rate=100*b["injury_player_weeks"]/roster_weeks
             unique_rate=100*len(b["injured_players"])/max(1,len(b["unique_players"]))
-            rows.append({"roster_id":rid,"team":b["team"],"roster_player_weeks":b["roster_weeks"],"unique_rostered_players":len(b["unique_players"]),"unique_injured_players":len(b["injured_players"]),"injury_player_weeks":b["injury_player_weeks"],"injury_rate":round(rate,2),"unique_injury_rate":round(unique_rate,2),"confirmed_out_games":b["confirmed_out_games"],"starter_caliber_games_lost":b["starter_caliber_games"],"expected_fantasy_points_lost":round(b["expected_lost"],2),"value_above_replacement_lost":round(b["vor_lost"],2),"players":[{"player":d["name"],"position":d["position"],"games_out":d["games_out"],"expected_points_lost":round(d["expected_points_lost"],2),"vor_lost":round(d["vor_lost"],2),"statuses":sorted(d["statuses"])} for d in b["detail"].values()]})
+            rows.append({"roster_id":rid,"team":b["team"],"manager":team_owner(rid),"roster_player_weeks":b["roster_weeks"],"unique_rostered_players":len(b["unique_players"]),"unique_injured_players":len(b["injured_players"]),"injury_player_weeks":b["injury_player_weeks"],"injury_rate":round(rate,2),"unique_injury_rate":round(unique_rate,2),"confirmed_out_games":b["confirmed_out_games"],"starter_caliber_games_lost":b["starter_caliber_games"],"expected_fantasy_points_lost":round(b["expected_lost"],2),"value_above_replacement_lost":round(b["vor_lost"],2),"players":[{"player":d["name"],"position":d["position"],"games_out":d["games_out"],"expected_points_lost":round(d["expected_points_lost"],2),"vor_lost":round(d["vor_lost"],2),"statuses":sorted(d["statuses"])} for d in b["detail"].values()]})
         # Composite rank: transparent equal-weight league percentiles, not max-normalized scores.
         metric_keys=["injury_rate","value_above_replacement_lost","starter_caliber_games_lost","confirmed_out_games"]
         for key in metric_keys:
